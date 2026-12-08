@@ -1,6 +1,8 @@
 import os
 import io
 import uuid
+import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 import requests
 from PIL import Image
 from pptx import Presentation
@@ -42,6 +44,33 @@ THEMES = {
     },
 }
 
+TITUL_LABELS = {
+    "O'zbek": {
+        "ministry": "O'ZBEKISTON RESPUBLIKASI OLIY TA'LIM, FAN VA INNOVATSIYALAR VAZIRLIGI",
+        "pres": "TAQDIMOT",
+        "topic": "Mavzu",
+        "author": "Tayyorladi",
+        "teacher": "Qabul qildi",
+        "year": "2026-yil",
+    },
+    "Rus": {
+        "ministry": "МИНИСТЕРСТВО ВЫСШЕГО ОБРАЗОВАНИЯ, НАУКИ И ИННОВАЦИЙ",
+        "pres": "ПРЕЗЕНТАЦИЯ",
+        "topic": "Тема",
+        "author": "Подготовил(а)",
+        "teacher": "Принял(а)",
+        "year": "2026 год",
+    },
+    "Ingliz": {
+        "ministry": "MINISTRY OF HIGHER EDUCATION, SCIENCE AND INNOVATIONS",
+        "pres": "PRESENTATION",
+        "topic": "Topic",
+        "author": "Prepared by",
+        "teacher": "Accepted by",
+        "year": "2026",
+    },
+}
+
 
 def _set_bg(slide, color: RGBColor):
     bg = slide.background
@@ -50,39 +79,95 @@ def _set_bg(slide, color: RGBColor):
     fill.fore_color.rgb = color
 
 
-def _fetch_topic_image(query: str, out_dir: str) -> str | None:
-    if not query:
-        return None
-    headers = {"User-Agent": "EduDeckAI/2.0 (Educational Presentation Builder)"}
+def _save_valid_image(content: bytes, out_dir: str) -> str | None:
     try:
-        # 1-manba: Wikimedia Commons API (bepul, kalitsiz, yuqori sifatli rasmlar)
-        search_url = "https://commons.wikimedia.org/w/api.php"
-        params = {
-            "action": "query",
-            "format": "json",
-            "generator": "search",
-            "gsrsearch": f"filetype:bitmap {query}",
-            "gsrnamespace": 6,
-            "gsrlimit": 5,
-            "prop": "imageinfo",
-            "iiprop": "url",
-            "iiurlwidth": 800,
-        }
-        resp = requests.get(search_url, params=params, headers=headers, timeout=8)
-        if resp.status_code == 200:
-            pages = resp.json().get("query", {}).get("pages", {})
+        if len(content) < 4000:
+            return None
+        img = Image.open(io.BytesIO(content)).convert("RGB")
+        if img.width < 150 or img.height < 150:
+            return None
+        img_path = os.path.join(out_dir, f"img_{uuid.uuid4().hex[:8]}.jpg")
+        img.save(img_path, "JPEG", quality=85)
+        return img_path
+    except Exception:
+        return None
+
+
+def _fetch_topic_image(args: tuple[str, str]) -> str | None:
+    query, out_dir = args
+    clean_q = (query or "").strip() or "education technology"
+    headers = {"User-Agent": "EduDeckAI/3.0 (https://edudeck-v2.onrender.com)"}
+
+    # 1-manba: Wikipedia PageImages API (mavzuga oid aniq maqola rasmi)
+    try:
+        r = requests.get(
+            "https://en.wikipedia.org/w/api.php",
+            params={
+                "action": "query",
+                "format": "json",
+                "generator": "search",
+                "gsrsearch": clean_q,
+                "gsrlimit": 4,
+                "prop": "pageimages",
+                "pithumbsize": 800,
+            },
+            headers=headers,
+            timeout=5,
+        )
+        if r.status_code == 200:
+            pages = r.json().get("query", {}).get("pages", {})
+            for page in pages.values():
+                thumb = page.get("thumbnail", {}).get("source")
+                if thumb:
+                    ir = requests.get(thumb, headers=headers, timeout=5)
+                    saved = _save_valid_image(ir.content, out_dir)
+                    if saved:
+                        return saved
+    except Exception:
+        pass
+
+    # 2-manba: Wikimedia Commons
+    try:
+        r = requests.get(
+            "https://commons.wikimedia.org/w/api.php",
+            params={
+                "action": "query",
+                "format": "json",
+                "generator": "search",
+                "gsrsearch": f"filetype:bitmap {clean_q}",
+                "gsrnamespace": 6,
+                "gsrlimit": 4,
+                "prop": "imageinfo",
+                "iiprop": "url",
+                "iiurlwidth": 800,
+            },
+            headers=headers,
+            timeout=5,
+        )
+        if r.status_code == 200:
+            pages = r.json().get("query", {}).get("pages", {})
             for page in pages.values():
                 info = page.get("imageinfo", [{}])[0]
                 img_url = info.get("thumburl") or info.get("url")
-                if img_url and any(img_url.lower().endswith(ext) for ext in (".jpg", ".jpeg", ".png")):
-                    img_resp = requests.get(img_url, headers=headers, timeout=8)
-                    if img_resp.status_code == 200 and len(img_resp.content) > 5000:
-                        img = Image.open(io.BytesIO(img_resp.content)).convert("RGB")
-                        img_path = os.path.join(out_dir, f"img_{uuid.uuid4().hex[:8]}.jpg")
-                        img.save(img_path, "JPEG", quality=88)
-                        return img_path
+                if img_url:
+                    ir = requests.get(img_url, headers=headers, timeout=5)
+                    saved = _save_valid_image(ir.content, out_dir)
+                    if saved:
+                        return saved
     except Exception:
         pass
+
+    # 3-manba: LoremFlickr kalit so'z bo'yicha zaxira rasm
+    try:
+        tag = urllib.parse.quote(clean_q.split()[0])
+        ir = requests.get(f"https://loremflickr.com/800/600/{tag}", headers=headers, timeout=5)
+        if ir.status_code == 200:
+            saved = _save_valid_image(ir.content, out_dir)
+            if saved:
+                return saved
+    except Exception:
+        pass
+
     return None
 
 
@@ -91,7 +176,9 @@ def _build_title_slide(prs, data: dict, theme: dict):
     slide = prs.slides.add_slide(blank)
     _set_bg(slide, theme["bg"])
 
-    # Tashqi dekorativ ramka
+    lang = data.get("lang", "O'zbek")
+    lbl = TITUL_LABELS.get(lang, TITUL_LABELS["O'zbek"])
+
     frame = slide.shapes.add_shape(
         MSO_SHAPE.RECTANGLE, Inches(0.45), Inches(0.35), Inches(12.43), Inches(6.8)
     )
@@ -99,7 +186,6 @@ def _build_title_slide(prs, data: dict, theme: dict):
     frame.line.color.rgb = theme["border"]
     frame.line.width = Pt(2.2)
 
-    # Ichki ingichka ramka
     inner_frame = slide.shapes.add_shape(
         MSO_SHAPE.RECTANGLE, Inches(0.55), Inches(0.45), Inches(12.23), Inches(6.6)
     )
@@ -107,7 +193,6 @@ def _build_title_slide(prs, data: dict, theme: dict):
     inner_frame.line.color.rgb = theme["muted"]
     inner_frame.line.width = Pt(0.75)
 
-    # Yuqori qism: Vazirlik va Universitet
     header_box = slide.shapes.add_textbox(Inches(0.9), Inches(0.65), Inches(11.5), Inches(1.4))
     htf = header_box.text_frame
     htf.word_wrap = True
@@ -115,22 +200,23 @@ def _build_title_slide(prs, data: dict, theme: dict):
     p1 = htf.paragraphs[0]
     p1.alignment = PP_ALIGN.CENTER
     r1 = p1.add_run()
-    r1.text = "O'ZBEKISTON RESPUBLIKASI OLIY TA'LIM, FAN VA INNOVATSIYALAR VAZIRLIGI"
-    r1.font.size = Pt(14)
+    r1.text = lbl["ministry"]
+    r1.font.size = Pt(13)
     r1.font.bold = True
     r1.font.color.rgb = theme["accent"]
 
-    uni = data.get("university") or "Toshkent Axborot Texnologiyalari Universiteti"
-    p2 = htf.add_paragraph()
-    p2.alignment = PP_ALIGN.CENTER
-    p2.space_before = Pt(6)
-    r2 = p2.add_run()
-    r2.text = uni.upper()
-    r2.font.size = Pt(16)
-    r2.font.bold = True
-    r2.font.color.rgb = theme["title"]
+    uni = data.get("university", "").strip()
+    if uni:
+        p2 = htf.add_paragraph()
+        p2.alignment = PP_ALIGN.CENTER
+        p2.space_before = Pt(6)
+        r2 = p2.add_run()
+        r2.text = uni.upper()
+        r2.font.size = Pt(16)
+        r2.font.bold = True
+        r2.font.color.rgb = theme["title"]
 
-    faculty = data.get("faculty") or ""
+    faculty = data.get("faculty", "").strip()
     if faculty:
         p3 = htf.add_paragraph()
         p3.alignment = PP_ALIGN.CENTER
@@ -140,7 +226,6 @@ def _build_title_slide(prs, data: dict, theme: dict):
         r3.font.size = Pt(14)
         r3.font.color.rgb = theme["muted"]
 
-    # Ajratuvchi chiziq
     line1 = slide.shapes.add_shape(
         MSO_SHAPE.RECTANGLE, Inches(2.5), Inches(2.15), Inches(8.33), Inches(0.03)
     )
@@ -148,7 +233,6 @@ def _build_title_slide(prs, data: dict, theme: dict):
     line1.fill.fore_color.rgb = theme["border"]
     line1.line.fill.background()
 
-    # Markaziy blok: TAQDIMOT va Mavzu
     center_card = slide.shapes.add_shape(
         MSO_SHAPE.ROUNDED_RECTANGLE, Inches(1.1), Inches(2.4), Inches(11.13), Inches(2.35)
     )
@@ -165,7 +249,7 @@ def _build_title_slide(prs, data: dict, theme: dict):
     tp0 = ttf.paragraphs[0]
     tp0.alignment = PP_ALIGN.CENTER
     tr0 = tp0.add_run()
-    tr0.text = "TAQDIMOT"
+    tr0.text = lbl["pres"]
     tr0.font.size = Pt(15)
     tr0.font.bold = True
     tr0.font.color.rgb = theme["gold"]
@@ -174,41 +258,43 @@ def _build_title_slide(prs, data: dict, theme: dict):
     tp1.alignment = PP_ALIGN.CENTER
     tp1.space_before = Pt(8)
     tr1 = tp1.add_run()
-    tr1.text = f"Mavzu: {data.get('title', '')}"
+    tr1.text = f"{lbl['topic']}: {data.get('title', '')}"
     tr1.font.size = Pt(28)
     tr1.font.bold = True
     tr1.font.color.rgb = theme["title"]
 
-    # Pastki o'ng blok: Tayyorladi / Qabul qildi
-    author = data.get("author") or "Talaba"
-    teacher = data.get("teacher") or ""
-    meta_box = slide.shapes.add_textbox(Inches(6.2), Inches(4.95), Inches(6.1), Inches(1.3))
-    mtf = meta_box.text_frame
-    mtf.word_wrap = True
+    author = data.get("author", "").strip()
+    teacher = data.get("teacher", "").strip()
+    if author or teacher:
+        meta_box = slide.shapes.add_textbox(Inches(6.2), Inches(4.95), Inches(6.1), Inches(1.3))
+        mtf = meta_box.text_frame
+        mtf.word_wrap = True
+        first_written = False
 
-    mp1 = mtf.paragraphs[0]
-    mp1.alignment = PP_ALIGN.LEFT
-    mr1 = mp1.add_run()
-    mr1.text = f"Tayyorladi:  {author}"
-    mr1.font.size = Pt(16)
-    mr1.font.bold = True
-    mr1.font.color.rgb = theme["text"]
+        if author:
+            mp1 = mtf.paragraphs[0]
+            mr1 = mp1.add_run()
+            mr1.text = f"{lbl['author']}:  {author}"
+            mr1.font.size = Pt(16)
+            mr1.font.bold = True
+            mr1.font.color.rgb = theme["text"]
+            first_written = True
 
-    if teacher:
-        mp2 = mtf.add_paragraph()
-        mp2.space_before = Pt(6)
-        mr2 = mp2.add_run()
-        mr2.text = f"Qabul qildi:  {teacher}"
-        mr2.font.size = Pt(16)
-        mr2.font.color.rgb = theme["text"]
+        if teacher:
+            mp2 = mtf.add_paragraph() if first_written else mtf.paragraphs[0]
+            if first_written:
+                mp2.space_before = Pt(6)
+            mr2 = mp2.add_run()
+            mr2.text = f"{lbl['teacher']}:  {teacher}"
+            mr2.font.size = Pt(16)
+            mr2.font.color.rgb = theme["text"]
 
-    # Eng pastki qator: Yil
     footer_box = slide.shapes.add_textbox(Inches(1.0), Inches(6.4), Inches(11.33), Inches(0.45))
     ftf = footer_box.text_frame
     fp = ftf.paragraphs[0]
     fp.alignment = PP_ALIGN.CENTER
     fr = fp.add_run()
-    fr.text = "2026-yil"
+    fr.text = lbl["year"]
     fr.font.size = Pt(14)
     fr.font.bold = True
     fr.font.color.rgb = theme["accent"]
@@ -217,25 +303,26 @@ def _build_title_slide(prs, data: dict, theme: dict):
 def build_pptx(data: dict, theme_name: str = "navy", out_dir: str = "generated") -> str:
     os.makedirs(out_dir, exist_ok=True)
     theme = THEMES.get(theme_name, THEMES["navy"])
-    temp_images = []
 
     prs = Presentation()
     prs.slide_width = Inches(13.333)
     prs.slide_height = Inches(7.5)
     blank_layout = prs.slide_layouts[6]
 
-    # 1. Mukammal Titul varaq
     _build_title_slide(prs, data, theme)
 
-    # 2. Mazmunli slaydlar (matn + rasm)
     slides = data.get("slides", [])
     total_slides = len(slides) + 1
 
-    for idx, item in enumerate(slides, start=2):
+    # Barcha slayd rasmlarini PARALLEL (bir vaqtda) yuklash
+    queries = [(item.get("image_query") or data.get("title", "science"), out_dir) for item in slides]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        image_paths = list(pool.map(_fetch_topic_image, queries))
+
+    for idx, (item, img_path) in enumerate(zip(slides, image_paths), start=2):
         slide = prs.slides.add_slide(blank_layout)
         _set_bg(slide, theme["bg"])
 
-        # Yuqori sarlavha paneli
         top_bar = slide.shapes.add_shape(
             MSO_SHAPE.ROUNDED_RECTANGLE, Inches(0.55), Inches(0.4), Inches(12.23), Inches(0.95)
         )
@@ -254,7 +341,6 @@ def build_pptx(data: dict, theme_name: str = "navy", out_dir: str = "generated")
         hrun.font.bold = True
         hrun.font.color.rgb = theme["accent"]
 
-        # Slayd raqami nishoni
         num_box = slide.shapes.add_textbox(Inches(11.6), Inches(0.55), Inches(1.0), Inches(0.6))
         ntf = num_box.text_frame
         np0 = ntf.paragraphs[0]
@@ -265,13 +351,9 @@ def build_pptx(data: dict, theme_name: str = "navy", out_dir: str = "generated")
         nrun0.font.bold = True
         nrun0.font.color.rgb = theme["gold"]
 
-        # Mavzuga mos rasmni yuklash
-        img_path = _fetch_topic_image(item.get("image_query", ""), out_dir)
-        if img_path:
-            temp_images.append(img_path)
+        has_img = bool(img_path and os.path.exists(img_path))
+        text_width = Inches(7.75) if has_img else Inches(12.23)
 
-        # Chap tomon: Asosiy ma'lumotlar kartasi
-        text_width = Inches(7.75) if img_path else Inches(12.23)
         content_card = slide.shapes.add_shape(
             MSO_SHAPE.ROUNDED_RECTANGLE, Inches(0.55), Inches(1.55), text_width, Inches(4.95)
         )
@@ -296,8 +378,7 @@ def build_pptx(data: dict, theme_name: str = "navy", out_dir: str = "generated")
             brun.font.size = font_sz
             brun.font.color.rgb = theme["text"]
 
-        # O'ng tomon: Rasm ramkasi (agar rasm topilgan bo'lsa)
-        if img_path and os.path.exists(img_path):
+        if has_img:
             img_frame = slide.shapes.add_shape(
                 MSO_SHAPE.ROUNDED_RECTANGLE, Inches(8.5), Inches(1.55), Inches(4.28), Inches(4.95)
             )
@@ -310,7 +391,6 @@ def build_pptx(data: dict, theme_name: str = "navy", out_dir: str = "generated")
                 img_path, Inches(8.65), Inches(1.75), width=Inches(3.98), height=Inches(4.55)
             )
 
-        # Pastki eslatma paneli
         note = item.get("note", "")
         if note:
             n_box = slide.shapes.add_textbox(Inches(0.65), Inches(6.65), Inches(12.0), Inches(0.5))
@@ -326,8 +406,8 @@ def build_pptx(data: dict, theme_name: str = "navy", out_dir: str = "generated")
     file_path = os.path.join(out_dir, f"EduDeck_{uuid.uuid4().hex[:8]}.pptx")
     prs.save(file_path)
 
-    for p in temp_images:
-        if os.path.exists(p):
+    for p in image_paths:
+        if p and os.path.exists(p):
             try:
                 os.remove(p)
             except Exception:

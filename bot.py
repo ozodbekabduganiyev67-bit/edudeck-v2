@@ -33,12 +33,12 @@ if not BOT_TOKEN:
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher(storage=MemoryStorage())
 
-# Quiz natijalarini va manba matnini vaqtincha saqlash
 USER_QUIZ_SESSIONS: dict[int, dict] = {}
 POLL_ANSWERS: dict[str, dict] = {}
 
 
 class SlideState(StatesGroup):
+    waiting_lang = State()
     waiting_topic = State()
     waiting_university = State()
     waiting_faculty = State()
@@ -49,6 +49,7 @@ class SlideState(StatesGroup):
 
 
 class QuizState(StatesGroup):
+    waiting_lang = State()
     waiting_text = State()
     waiting_count = State()
 
@@ -68,6 +69,16 @@ def main_menu_kb() -> ReplyKeyboardMarkup:
     )
 
 
+def skip_kb() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="⏭️ O'tkazib yuborish")],
+            [KeyboardButton(text="❌ Bekor qilish")],
+        ],
+        resize_keyboard=True,
+    )
+
+
 def img_pdf_kb() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
@@ -75,6 +86,18 @@ def img_pdf_kb() -> ReplyKeyboardMarkup:
             [KeyboardButton(text="❌ Bekor qilish")],
         ],
         resize_keyboard=True,
+    )
+
+
+def lang_kb(prefix: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="🇺🇿 O'zbek tili", callback_data=f"{prefix}_O'zbek"),
+                InlineKeyboardButton(text="🇷🇺 Rus tili", callback_data=f"{prefix}_Rus"),
+                InlineKeyboardButton(text="🇬🇧 Ingliz tili", callback_data=f"{prefix}_Ingliz"),
+            ]
+        ]
     )
 
 
@@ -145,12 +168,25 @@ async def cmd_start(message: types.Message, state: FSMContext):
     )
 
 
+@dp.message(F.text == "❌ Bekor qilish")
+async def global_cancel(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    for p in data.get("images", []):
+        if os.path.exists(p):
+            try:
+                os.remove(p)
+            except Exception:
+                pass
+    await state.clear()
+    await message.answer("❌ Jarayon bekor qilindi.", reply_markup=main_menu_kb())
+
+
 @dp.message(F.text == "ℹ️ Yordam")
 async def cmd_help(message: types.Message):
     await message.answer(
         "📌 **Qo'llanma:**\n\n"
-        "1. **📊 Taqdimot yaratish:** Mavzu, OTM, fakultet, muallif va o'qituvchi nomini kiriting — bot titul varaq hamda rasmli slaydlarni tayyorlaydi.\n"
-        "2. **📝 Test (Quiz) tuzish:** Matn, TXT yoki PDF yuboring (15–40 ta savol). Test oxirida natijangizni ko'rishingiz va yangi savollar bilan qayta boshlashingiz mumkin.\n"
+        "1. **📊 Taqdimot yaratish:** Tilni tanlang, mavzu va titul ma'lumotlarini kiriting (keraksizini **⏭️ O'tkazib yuborish** tugmasi bilan o'tkazing).\n"
+        "2. **📝 Test (Quiz) tuzish:** Tilni tanlang, matn yoki PDF yuboring (15–40 ta savol).\n"
         "3. **🖼️ Rasmni PDF qilish:** Bir nechta rasm yuboring va **✅ PDF yaratish** tugmasini bosing.",
         parse_mode="Markdown",
     )
@@ -168,19 +204,6 @@ async def start_img_pdf(message: types.Message, state: FSMContext):
         reply_markup=img_pdf_kb(),
         parse_mode="Markdown",
     )
-
-
-@dp.message(ImgPdfState.collecting_images, F.text == "❌ Bekor qilish")
-async def cancel_img_pdf(message: types.Message, state: FSMContext):
-    data = await state.get_data()
-    for p in data.get("images", []):
-        if os.path.exists(p):
-            try:
-                os.remove(p)
-            except Exception:
-                pass
-    await state.clear()
-    await message.answer("❌ Bekor qilindi.", reply_markup=main_menu_kb())
 
 
 @dp.message(ImgPdfState.collecting_images, F.photo)
@@ -248,12 +271,21 @@ async def build_images_pdf(message: types.Message, state: FSMContext):
         await state.clear()
 
 
-# ==================== 2. TAQDIMOT YARATISH (TITUL + RASMLI) ====================
+# ==================== 2. TAQDIMOT YARATISH ====================
 @dp.message(F.text == "📊 Taqdimot yaratish (PPTX)")
 async def start_slides(message: types.Message, state: FSMContext):
     await state.clear()
+    await state.set_state(SlideState.waiting_lang)
+    await message.answer("🌐 Taqdimot **tilini** tanlang:", reply_markup=lang_kb("slang"), parse_mode="Markdown")
+
+
+@dp.callback_query(SlideState.waiting_lang, F.data.startswith("slang_"))
+async def process_slide_lang(callback: types.CallbackQuery, state: FSMContext):
+    lang = callback.data.split("_", 1)[1]
+    await state.update_data(lang=lang)
     await state.set_state(SlideState.waiting_topic)
-    await message.answer("✍️ Taqdimot **mavzusini** yozing:", parse_mode="Markdown")
+    await callback.answer()
+    await callback.message.answer(f"✅ Tanlangan til: **{lang}**\n\n✍️ Endi taqdimot **mavzusini** yozing:", parse_mode="Markdown")
 
 
 @dp.message(SlideState.waiting_topic)
@@ -264,43 +296,51 @@ async def process_topic(message: types.Message, state: FSMContext):
     await state.update_data(topic=message.text.strip())
     await state.set_state(SlideState.waiting_university)
     await message.answer(
-        "🏛️ Titul varaq uchun **Universitet (OTM) nomini** yozing\n"
-        "*(standart TATU qolishi uchun `-` yuboring)*:",
+        "🏛️ Titul varaq uchun **Universitet (OTM) nomini** yozing\n*(yoki **⏭️ O'tkazib yuborish** tugmasini bosing)*:",
+        reply_markup=skip_kb(),
         parse_mode="Markdown",
     )
 
 
 @dp.message(SlideState.waiting_university)
 async def process_uni(message: types.Message, state: FSMContext):
-    uni = "Toshkent Axborot Texnologiyalari Universiteti"
-    if message.text and message.text.strip() != "-":
-        uni = message.text.strip()
+    uni = "" if message.text == "⏭️ O'tkazib yuborish" else (message.text or "").strip()
     await state.update_data(university=uni)
     await state.set_state(SlideState.waiting_faculty)
-    await message.answer("🎓 **Fakultet yoki yo'nalish nomini** yozing *(o'tkazib yuborish uchun `-`)*:", parse_mode="Markdown")
+    await message.answer(
+        "🎓 **Fakultet yoki yo'nalish nomini** yozing:",
+        reply_markup=skip_kb(),
+        parse_mode="Markdown",
+    )
 
 
 @dp.message(SlideState.waiting_faculty)
 async def process_faculty(message: types.Message, state: FSMContext):
-    fac = ""
-    if message.text and message.text.strip() != "-":
-        fac = message.text.strip()
+    fac = "" if message.text == "⏭️ O'tkazib yuborish" else (message.text or "").strip()
     await state.update_data(faculty=fac)
     await state.set_state(SlideState.waiting_author)
-    await message.answer("👤 **Tayyorladi** (Talaba ism-familiyasi va guruhini yozing):", parse_mode="Markdown")
+    await message.answer(
+        "👤 **Tayyorladi** (Talaba ism-familiyasi va guruhini yozing):",
+        reply_markup=skip_kb(),
+        parse_mode="Markdown",
+    )
 
 
 @dp.message(SlideState.waiting_author)
 async def process_author(message: types.Message, state: FSMContext):
-    author = message.text.strip() if message.text and message.text.strip() != "-" else "Talaba"
+    author = "" if message.text == "⏭️ O'tkazib yuborish" else (message.text or "").strip()
     await state.update_data(author=author)
     await state.set_state(SlideState.waiting_teacher)
-    await message.answer("👨‍🏫 **Qabul qildi** (O'qituvchi ism-familiyasini yozing yoki `-` yuboring):", parse_mode="Markdown")
+    await message.answer(
+        "👨‍🏫 **Qabul qildi** (O'qituvchi ism-familiyasini yozing):",
+        reply_markup=skip_kb(),
+        parse_mode="Markdown",
+    )
 
 
 @dp.message(SlideState.waiting_teacher)
 async def process_teacher(message: types.Message, state: FSMContext):
-    teacher = message.text.strip() if message.text and message.text.strip() != "-" else ""
+    teacher = "" if message.text == "⏭️ O'tkazib yuborish" else (message.text or "").strip()
     await state.update_data(teacher=teacher)
     await state.set_state(SlideState.waiting_count)
     await message.answer("📑 Nechta slayd kerak (Titul varaq bilan birga)?", reply_markup=count_kb())
@@ -323,7 +363,7 @@ async def process_slide_theme(callback: types.CallbackQuery, state: FSMContext):
     await callback.answer()
 
     status_msg = await callback.message.edit_text(
-        "⏳ AI titul varaq, chuqur ma'lumotlar va mavzuga mos rasmlarni tayyorlamoqda (15–25 soniya)..."
+        "⚡ AI titul varaq, ma'lumotlar va mavzuga mos rasmlarni tezkor tayyorlamoqda..."
     )
     file_path = None
     try:
@@ -335,11 +375,17 @@ async def process_slide_theme(callback: types.CallbackQuery, state: FSMContext):
             data.get("university", ""),
             data.get("faculty", ""),
             data.get("teacher", ""),
+            data.get("lang", "O'zbek"),
         )
         file_path = await asyncio.to_thread(build_pptx, slides_json, theme)
         await callback.message.answer_document(
             FSInputFile(file_path),
-            caption=f"✅ **Mukammal taqdimot tayyor!**\n📌 Mavzu: {data['topic']}\n📑 Slaydlar: {data['slide_count']} ta (Titul varaq + rasmlar bilan)",
+            caption=(
+                f"✅ **Mukammal taqdimot tayyor!**\n"
+                f"📌 Mavzu: {data['topic']}\n"
+                f"🌐 Til: {data.get('lang', 'O‘zbek')} | 📑 Slaydlar: {data['slide_count']} ta"
+            ),
+            reply_markup=main_menu_kb(),
             parse_mode="Markdown",
         )
         await status_msg.delete()
@@ -353,14 +399,23 @@ async def process_slide_theme(callback: types.CallbackQuery, state: FSMContext):
                 pass
 
 
-# ==================== 3. QUIZ (15-40 TA, NATIJA VA QAYTA BOSHLASH) ====================
+# ==================== 3. QUIZ (TIL TANLASH + 15-40 TA + NATIJA + QAYTA BOSHLASH) ====================
 @dp.message(F.text == "📝 Test (Quiz) tuzish")
 async def start_quiz(message: types.Message, state: FSMContext):
     await state.clear()
+    await state.set_state(QuizState.waiting_lang)
+    await message.answer("🌐 Test savollari qaysi **tilda** tuzilsin?", reply_markup=lang_kb("qlang"), parse_mode="Markdown")
+
+
+@dp.callback_query(QuizState.waiting_lang, F.data.startswith("qlang_"))
+async def process_quiz_lang(callback: types.CallbackQuery, state: FSMContext):
+    lang = callback.data.split("_", 1)[1]
+    await state.update_data(lang=lang)
     await state.set_state(QuizState.waiting_text)
-    await message.answer(
-        "📄 Test tuzish uchun **matn yuboring** yoki **PDF / TXT** fayl tashlang:\n"
-        "*(Kamida 15 ta, ko'pi bilan 40 ta savol tuziladi)*",
+    await callback.answer()
+    await callback.message.edit_text(
+        f"✅ Tanlangan til: **{lang}**\n\n"
+        "📄 Endi test tuzish uchun **matn yuboring** yoki **PDF / TXT** fayl tashlang:",
         parse_mode="Markdown",
     )
 
@@ -411,8 +466,16 @@ async def process_quiz(message: types.Message, state: FSMContext):
     )
 
 
-async def _send_quiz_session(chat_id: int, user_id: int, status_msg: types.Message, source_text: str, count: int, used_questions: list[str]):
-    questions = await asyncio.to_thread(generate_quiz_questions, source_text, count, used_questions)
+async def _send_quiz_session(
+    chat_id: int,
+    user_id: int,
+    status_msg: types.Message,
+    source_text: str,
+    count: int,
+    used_questions: list[str],
+    lang: str,
+):
+    questions = await asyncio.to_thread(generate_quiz_questions, source_text, count, used_questions, lang)
     if not questions:
         await status_msg.edit_text("❌ Test savollarini tuzib bo'lmadi, matnni tekshirib qayta urinib ko'ring.")
         return
@@ -421,13 +484,14 @@ async def _send_quiz_session(chat_id: int, user_id: int, status_msg: types.Messa
     USER_QUIZ_SESSIONS[user_id] = {
         "source_text": source_text,
         "count": count,
+        "lang": lang,
         "used_questions": new_used,
         "total": len(questions),
         "answered": 0,
         "correct": 0,
     }
 
-    await status_msg.edit_text(f"✅ {len(questions)} ta yangi test tayyor! Savollar yuborilmoqda...")
+    await status_msg.edit_text(f"✅ {len(questions)} ta test tayyor! Savollar yuborilmoqda...")
     for idx, q in enumerate(questions, start=1):
         options = [str(opt)[:100] for opt in q.get("options", [])[:4]]
         if len(options) < 2:
@@ -450,7 +514,7 @@ async def _send_quiz_session(chat_id: int, user_id: int, status_msg: types.Messa
                 "user_id": user_id,
                 "correct_id": correct_id,
             }
-        await asyncio.sleep(0.35)
+        await asyncio.sleep(0.15)
 
     await bot.send_message(
         chat_id=chat_id,
@@ -471,7 +535,7 @@ async def process_quiz_count(callback: types.CallbackQuery, state: FSMContext):
     await state.clear()
     await callback.answer()
 
-    status_msg = await callback.message.edit_text(f"⏳ AI {count} ta sifatli test savoli tuzmoqda, biroz kuting...")
+    status_msg = await callback.message.edit_text(f"⚡ AI {count} ta test savolini tezkor tuzmoqda...")
     try:
         await _send_quiz_session(
             callback.message.chat.id,
@@ -480,6 +544,7 @@ async def process_quiz_count(callback: types.CallbackQuery, state: FSMContext):
             data["source_text"],
             count,
             [],
+            data.get("lang", "O'zbek"),
         )
     except Exception as e:
         await status_msg.edit_text(f"❌ Xatolik yuz berdi: {e}")
@@ -557,6 +622,7 @@ async def restart_quiz_new_questions(callback: types.CallbackQuery):
             session["source_text"],
             session["count"],
             session["used_questions"],
+            session.get("lang", "O'zbek"),
         )
     except Exception as e:
         await status_msg.edit_text(f"❌ Xatolik yuz berdi: {e}")

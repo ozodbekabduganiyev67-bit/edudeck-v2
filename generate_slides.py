@@ -7,6 +7,8 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+_CACHED_MODELS: list[str] | None = None
+
 
 def get_client():
     api_key = os.getenv("GEMINI_API_KEY")
@@ -16,12 +18,16 @@ def get_client():
 
 
 def _get_available_models(client) -> list[str]:
+    global _CACHED_MODELS
+    if _CACHED_MODELS:
+        return _CACHED_MODELS
+
     preferred = [
-        "gemini-3.8-flash",
-        "gemini-3.5-flash",
-        "gemini-3.5-flash-lite",
         "gemini-2.5-flash",
+        "gemini-3.5-flash",
+        "gemini-3.8-flash",
         "gemini-2.5-flash-lite",
+        "gemini-3.5-flash-lite",
     ]
     found = []
     try:
@@ -38,10 +44,11 @@ def _get_available_models(client) -> list[str]:
     for m in found:
         if m not in ordered:
             ordered.append(m)
-    return ordered if ordered else preferred
+    _CACHED_MODELS = ordered if ordered else preferred
+    return _CACHED_MODELS
 
 
-def _call_gemini_with_retry(prompt: str, max_retries: int = 3) -> str:
+def _call_gemini_with_retry(prompt: str, max_retries: int = 2) -> str:
     client = get_client()
     models = _get_available_models(client)
     last_err = None
@@ -61,7 +68,7 @@ def _call_gemini_with_retry(prompt: str, max_retries: int = 3) -> str:
                 if "404" in err_str or "NOT_FOUND" in err_str:
                     break
                 if "503" in err_str or "429" in err_str or "UNAVAILABLE" in err_str:
-                    time.sleep(2 * (attempt + 1))
+                    time.sleep(1.5 * (attempt + 1))
                     continue
                 break
     raise RuntimeError(f"Gemini API javob bermadi: {last_err}")
@@ -78,8 +85,8 @@ def generate_presentation_data(
     topic: str,
     slide_count: int = 10,
     author: str = "",
-    university: str = "Toshkent Axborot Texnologiyalari Universiteti",
-    faculty: str = "Kiberxavfsizlik fakulteti",
+    university: str = "",
+    faculty: str = "",
     teacher: str = "",
     lang: str = "O'zbek",
 ) -> dict:
@@ -87,23 +94,23 @@ def generate_presentation_data(
     prompt = f"""
 Sen akademik va professional taqdimotlar tayyorlovchi ekspertsan.
 Mavzu: "{topic}"
-Til: {lang}
-Asosiy mazmunli slaydlar soni: {content_slides} ta (1-slayd alohida Titul varaq bo'ladi, shuning uchun {content_slides} ta mazmunli slayd yarat: 1-si Reja, o'rtadagilari chuqur tahlil va faktlar, oxirgisi Xulosa va foydalanilgan adabiyotlar).
+Taqdimot tili: {lang} (BARCHA sarlavha, matn va eslatmalar faqat {lang} tilida bo'lsin!)
+Asosiy mazmunli slaydlar soni: {content_slides} ta (1-slayd alohida Titul varaq bo'ladi).
 
 Har bir slaydda:
-- "heading": Aniq va ilmiy sarlavha
-- "bullets": 5 ta BATAFSIL, mazmunli va ilmiy asoslangan fikr (har biri 12-22 so'zdan iborat to'liq gap bo'lsin, yuzaki qisqa so'zlar yozma!)
-- "image_query": Ushbu slayd mavzusiga mos rasm topish uchun INGLIZ TILIDA 2-4 so'zli aniq qidiruv so'zi (masalan: "cybersecurity network protection", "artificial intelligence brain", "solar energy panels")
-- "note": Slayd pastki qismi uchun muhim fakt yoki xulosa
+- "heading": Aniq va ilmiy sarlavha ({lang} tilida)
+- "bullets": 5 ta BATAFSIL, mazmunli va ilmiy asoslangan fikr (har biri 12-20 so'zdan iborat to'liq gap bo'lsin)
+- "image_query": Ushbu slayd mavzusiga mos rasm topish uchun INGLIZ TILIDA 2 ta eng asosiy kalit so'z (masalan: "Cybersecurity", "Artificial intelligence", "Solar energy", "Computer network")
+- "note": Slayd pastki qismi uchun muhim fakt ({lang} tilida)
 
 Faqat quyidagi JSON formatida javob qaytar:
 {{
   "title": "{topic}",
-  "subtitle": "Mavzu bo'yicha kengaytirilgan ilmiy-amaliy taqdimot",
   "university": "{university}",
   "faculty": "{faculty}",
   "author": "{author}",
   "teacher": "{teacher}",
+  "lang": "{lang}",
   "slides": [
     {{
       "heading": "Slayd sarlavhasi",
@@ -114,8 +121,8 @@ Faqat quyidagi JSON formatida javob qaytar:
         "4-batafsil fikr...",
         "5-batafsil fikr..."
       ],
-      "image_query": "english search keywords",
-      "note": "Muhim ilmiy fakt yoki izoh"
+      "image_query": "English keyword",
+      "note": "Muhim ilmiy fakt"
     }}
   ]
 }}
@@ -132,7 +139,7 @@ def generate_quiz_questions(
 ) -> list[dict]:
     count = max(15, min(40, count))
     all_questions = []
-    batch_size = 10
+    batch_size = 20
     remaining = count
     previous_list = list(exclude_questions) if exclude_questions else []
 
@@ -143,14 +150,14 @@ def generate_quiz_questions(
         if current_titles:
             sample_avoid = current_titles[-40:]
             avoid_block = (
-                "\nMUHIM: Quyidagi oldin tuzilgan savollarni MUTLAQO takrorlama, matnning boshqa qismlaridan yangi va boshqacha savollar tuz:\n"
+                "\nMUHIM: Quyidagi savollarni MUTLAQO takrorlama, matnning boshqa qismlaridan yangi savollar tuz:\n"
                 + "\n".join(f"- {q}" for q in sample_avoid)
             )
 
         prompt = f"""
-Quyidagi matn asosida {lang} tilida {current_batch} ta chuqur va mantiqiy test savoli tuz.
+Quyidagi matn asosida {lang} tilida {current_batch} ta chuqur va mantiqiy test savoli tuz (savollar va javob variantlari faqat {lang} tilida bo'lsin).
 Har bir savolda 4 ta variant (A, B, C, D) va bitta to'g'ri javob indeksi (0, 1, 2 yoki 3) bo'lsin.
-Variantlar uzunligi 95 belgidan oshmasin. Savol matni 280 belgidan oshmasin.
+Variantlar 95 belgidan, savol 280 belgidan oshmasin.
 {avoid_block}
 
 Matn:
@@ -172,7 +179,5 @@ Faqat quyidagi JSON ro'yxat formatida javob ber:
             remaining -= len(batch_data)
         else:
             break
-        if remaining > 0:
-            time.sleep(1.2)
 
     return all_questions[:count]
