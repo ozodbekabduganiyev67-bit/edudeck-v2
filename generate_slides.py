@@ -7,11 +7,13 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+
 def get_client():
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
-        raise ValueError("GEMINI_API_KEY topilmadi! .env yoki Render Environment bo'limini tekshiring.")
+        raise ValueError("GEMINI_API_KEY topilmadi!")
     return genai.Client(api_key=api_key)
+
 
 def _get_available_models(client) -> list[str]:
     preferred = [
@@ -38,6 +40,7 @@ def _get_available_models(client) -> list[str]:
             ordered.append(m)
     return ordered if ordered else preferred
 
+
 def _call_gemini_with_retry(prompt: str, max_retries: int = 3) -> str:
     client = get_client()
     models = _get_available_models(client)
@@ -63,34 +66,56 @@ def _call_gemini_with_retry(prompt: str, max_retries: int = 3) -> str:
                 break
     raise RuntimeError(f"Gemini API javob bermadi: {last_err}")
 
+
 def _clean_json(raw: str) -> str:
     raw = raw.strip()
     raw = re.sub(r"^```(?:json)?\s*", "", raw)
     raw = re.sub(r"\s*```$", "", raw)
     return raw.strip()
 
-def generate_presentation_data(topic: str, slide_count: int = 8, author: str = "", lang: str = "O'zbek") -> dict:
+
+def generate_presentation_data(
+    topic: str,
+    slide_count: int = 10,
+    author: str = "",
+    university: str = "Toshkent Axborot Texnologiyalari Universiteti",
+    faculty: str = "Kiberxavfsizlik fakulteti",
+    teacher: str = "",
+    lang: str = "O'zbek",
+) -> dict:
+    content_slides = max(4, slide_count - 1)
     prompt = f"""
+Sen akademik va professional taqdimotlar tayyorlovchi ekspertsan.
 Mavzu: "{topic}"
 Til: {lang}
-Slaydlar soni: {slide_count} ta (1-slayd sarlavha, oxirgi slayd xulosa).
-Muallif: {author if author else "Talaba"}
+Asosiy mazmunli slaydlar soni: {content_slides} ta (1-slayd alohida Titul varaq bo'ladi, shuning uchun {content_slides} ta mazmunli slayd yarat: 1-si Reja, o'rtadagilari chuqur tahlil va faktlar, oxirgisi Xulosa va foydalanilgan adabiyotlar).
 
-Faqat quyidagi JSON formatida javob qaytar (boshqa matn yozma):
+Har bir slaydda:
+- "heading": Aniq va ilmiy sarlavha
+- "bullets": 5 ta BATAFSIL, mazmunli va ilmiy asoslangan fikr (har biri 12-22 so'zdan iborat to'liq gap bo'lsin, yuzaki qisqa so'zlar yozma!)
+- "image_query": Ushbu slayd mavzusiga mos rasm topish uchun INGLIZ TILIDA 2-4 so'zli aniq qidiruv so'zi (masalan: "cybersecurity network protection", "artificial intelligence brain", "solar energy panels")
+- "note": Slayd pastki qismi uchun muhim fakt yoki xulosa
+
+Faqat quyidagi JSON formatida javob qaytar:
 {{
-  "title": "Taqdimotning asosiy sarlavhasi",
-  "subtitle": "Qisqa izohli sarlavha",
+  "title": "{topic}",
+  "subtitle": "Mavzu bo'yicha kengaytirilgan ilmiy-amaliy taqdimot",
+  "university": "{university}",
+  "faculty": "{faculty}",
   "author": "{author}",
+  "teacher": "{teacher}",
   "slides": [
     {{
       "heading": "Slayd sarlavhasi",
       "bullets": [
-        "1-asosiy fikr (aniq va mazmunli)",
-        "2-asosiy fikr",
-        "3-asosiy fikr",
-        "4-asosiy fikr"
+        "1-batafsil fikr...",
+        "2-batafsil fikr...",
+        "3-batafsil fikr...",
+        "4-batafsil fikr...",
+        "5-batafsil fikr..."
       ],
-      "note": "Qisqa qo'shimcha ma'lumot"
+      "image_query": "english search keywords",
+      "note": "Muhim ilmiy fakt yoki izoh"
     }}
   ]
 }}
@@ -98,23 +123,38 @@ Faqat quyidagi JSON formatida javob qaytar (boshqa matn yozma):
     raw = _call_gemini_with_retry(prompt)
     return json.loads(_clean_json(raw))
 
-def generate_quiz_questions(source_text: str, count: int = 15, lang: str = "O'zbek") -> list[dict]:
+
+def generate_quiz_questions(
+    source_text: str,
+    count: int = 15,
+    exclude_questions: list[str] | None = None,
+    lang: str = "O'zbek",
+) -> list[dict]:
+    count = max(15, min(40, count))
     all_questions = []
     batch_size = 10
     remaining = count
+    previous_list = list(exclude_questions) if exclude_questions else []
 
     while remaining > 0:
         current_batch = min(batch_size, remaining)
-        existing_q = [q["question"] for q in all_questions]
-        avoid_text = f"\nQuyidagi savollarni takrorlama:\n{existing_q}" if existing_q else ""
+        current_titles = [q["question"] for q in all_questions] + previous_list
+        avoid_block = ""
+        if current_titles:
+            sample_avoid = current_titles[-40:]
+            avoid_block = (
+                "\nMUHIM: Quyidagi oldin tuzilgan savollarni MUTLAQO takrorlama, matnning boshqa qismlaridan yangi va boshqacha savollar tuz:\n"
+                + "\n".join(f"- {q}" for q in sample_avoid)
+            )
 
         prompt = f"""
-Quyidagi matn asosida {lang} tilida {current_batch} ta sifatli test savoli tuz.
+Quyidagi matn asosida {lang} tilida {current_batch} ta chuqur va mantiqiy test savoli tuz.
 Har bir savolda 4 ta variant (A, B, C, D) va bitta to'g'ri javob indeksi (0, 1, 2 yoki 3) bo'lsin.
-{avoid_text}
+Variantlar uzunligi 95 belgidan oshmasin. Savol matni 280 belgidan oshmasin.
+{avoid_block}
 
 Matn:
-{source_text[:14000]}
+{source_text[:18000]}
 
 Faqat quyidagi JSON ro'yxat formatida javob ber:
 [
@@ -127,12 +167,12 @@ Faqat quyidagi JSON ro'yxat formatida javob ber:
 """
         raw = _call_gemini_with_retry(prompt)
         batch_data = json.loads(_clean_json(raw))
-        if isinstance(batch_data, list):
+        if isinstance(batch_data, list) and batch_data:
             all_questions.extend(batch_data)
             remaining -= len(batch_data)
         else:
             break
         if remaining > 0:
-            time.sleep(1.5)
+            time.sleep(1.2)
 
     return all_questions[:count]
