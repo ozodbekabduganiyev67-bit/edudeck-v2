@@ -1,8 +1,10 @@
 aiogram
 google-genai
+python-dotenv
 python-pptx
 python-docx
 pypdf
 fpdf2
 pillow
 requests
+aiohttp
