@@ -3,6 +3,8 @@ import io
 import uuid
 import asyncio
 import logging
+from generate_slides import generate_academic_work
+from docx_builder import build_academic_docx
 from aiohttp import web
 from dotenv import load_dotenv
 from fpdf import FPDF
@@ -64,6 +66,7 @@ def main_menu_kb() -> ReplyKeyboardMarkup:
             [KeyboardButton(text="📊 Taqdimot yaratish (PPTX)")],
             [KeyboardButton(text="📝 Test (Quiz) tuzish"), KeyboardButton(text="🖼️ Rasmni PDF qilish")],
             [KeyboardButton(text="ℹ️ Yordam")],
+[KeyboardButton(text="📄 Referat / Mustaqil ish")],
         ],
         resize_keyboard=True,
     )
@@ -641,6 +644,161 @@ async def start_web_server():
     port = int(os.environ.get("PORT", 10000))
     site = web.TCPSite(runner, "0.0.0.0", port)
     await site.start()
+
+class DocxStates(StatesGroup):
+    choosing_type = State()
+    waiting_topic = State()
+    waiting_subject = State()
+    waiting_ministry = State()
+    waiting_university = State()
+    waiting_faculty = State()
+    waiting_student = State()
+    waiting_teacher = State()
+    choosing_pages = State()
+
+
+def get_skip_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⏭ O'tkazib yuborish", callback_data="docx_skip")]
+    ])
+
+
+@dp.message(F.text == "📄 Referat / Mustaqil ish")
+async def start_docx_flow(message: types.Message, state: FSMContext):
+    await state.clear()
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="📑 Referat", callback_data="doctype_referat"),
+            InlineKeyboardButton(text="📘 Mustaqil ish", callback_data="doctype_mustaqil")
+        ]
+    ])
+    await message.answer("Qaysi turdagi hujjat tayyorlaymiz?", reply_markup=kb)
+    await state.set_state(DocxStates.choosing_type)
+
+
+@dp.callback_query(DocxStates.choosing_type, F.data.startswith("doctype_"))
+async def process_doc_type(callback: types.CallbackQuery, state: FSMContext):
+    doc_type = callback.data.split("_")[1]
+    await state.update_data(doc_type=doc_type)
+    await callback.message.edit_text("✍️ Hujjat **mavzusini** kiriting:")
+    await state.set_state(DocxStates.waiting_topic)
+
+
+@dp.message(DocxStates.waiting_topic)
+async def process_docx_topic(message: types.Message, state: FSMContext):
+    await state.update_data(topic=message.text.strip())
+    await message.answer("📚 **Fan nomini** kiriting:", reply_markup=get_skip_kb())
+    await state.set_state(DocxStates.waiting_subject)
+
+
+@dp.message(DocxStates.waiting_subject)
+async def process_docx_subject(message: types.Message, state: FSMContext):
+    await state.update_data(subject=message.text.strip())
+    await message.answer("🏛 **Vazirlik nomini** kiriting:", reply_markup=get_skip_kb())
+    await state.set_state(DocxStates.waiting_ministry)
+
+
+@dp.message(DocxStates.waiting_ministry)
+async def process_docx_ministry(message: types.Message, state: FSMContext):
+    await state.update_data(ministry=message.text.strip())
+    await message.answer("🎓 **Universitet / OTM nomini** kiriting:", reply_markup=get_skip_kb())
+    await state.set_state(DocxStates.waiting_university)
+
+
+@dp.message(DocxStates.waiting_university)
+async def process_docx_university(message: types.Message, state: FSMContext):
+    await state.update_data(university=message.text.strip())
+    await message.answer("🏫 **Fakultet va yo'nalishni** kiriting:", reply_markup=get_skip_kb())
+    await state.set_state(DocxStates.waiting_faculty)
+
+
+@dp.message(DocxStates.waiting_faculty)
+async def process_docx_faculty(message: types.Message, state: FSMContext):
+    await state.update_data(faculty=message.text.strip())
+    await message.answer("👤 **Talaba F.I.Sh. va guruhini** kiriting:", reply_markup=get_skip_kb())
+    await state.set_state(DocxStates.waiting_student)
+
+
+@dp.message(DocxStates.waiting_student)
+async def process_docx_student(message: types.Message, state: FSMContext):
+    await state.update_data(student=message.text.strip())
+    await message.answer("👨‍🏫 **Qabul qiluvchi o'qituvchi F.I.Sh.** ni kiriting:", reply_markup=get_skip_kb())
+    await state.set_state(DocxStates.waiting_teacher)
+
+
+@dp.message(DocxStates.waiting_teacher)
+async def process_docx_teacher(message: types.Message, state: FSMContext):
+    await state.update_data(teacher=message.text.strip())
+    await ask_docx_pages(message, state)
+
+
+@dp.callback_query(F.data == "docx_skip")
+async def skip_docx_step(callback: types.CallbackQuery, state: FSMContext):
+    current = await state.get_state()
+    await callback.message.delete()
+    if current == DocxStates.waiting_subject:
+        await callback.message.answer("🏛 **Vazirlik nomini** kiriting:", reply_markup=get_skip_kb())
+        await state.set_state(DocxStates.waiting_ministry)
+    elif current == DocxStates.waiting_ministry:
+        await callback.message.answer("🎓 **Universitet / OTM nomini** kiriting:", reply_markup=get_skip_kb())
+        await state.set_state(DocxStates.waiting_university)
+    elif current == DocxStates.waiting_university:
+        await callback.message.answer("🏫 **Fakultet va yo'nalishni** kiriting:", reply_markup=get_skip_kb())
+        await state.set_state(DocxStates.waiting_faculty)
+    elif current == DocxStates.waiting_faculty:
+        await callback.message.answer("👤 **Talaba F.I.Sh. va guruhini** kiriting:", reply_markup=get_skip_kb())
+        await state.set_state(DocxStates.waiting_student)
+    elif current == DocxStates.waiting_student:
+        await callback.message.answer("👨‍🏫 **Qabul qiluvchi o'qituvchi F.I.Sh.** ni kiriting:", reply_markup=get_skip_kb())
+        await state.set_state(DocxStates.waiting_teacher)
+    elif current == DocxStates.waiting_teacher:
+        await ask_docx_pages(callback.message, state)
+
+
+async def ask_docx_pages(message: types.Message, state: FSMContext):
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="📄 6–8 bet", callback_data="pages_6-8"),
+            InlineKeyboardButton(text="📄 10–12 bet", callback_data="pages_10-12"),
+            InlineKeyboardButton(text="📄 15+ bet", callback_data="pages_15+")
+        ]
+    ])
+    await message.answer("📊 Hujjat hajmini tanlang:", reply_markup=kb)
+    await state.set_state(DocxStates.choosing_pages)
+
+
+@dp.callback_query(DocxStates.choosing_pages, F.data.startswith("pages_"))
+async def finish_docx_generation(callback: types.CallbackQuery, state: FSMContext):
+    pages = callback.data.split("_")[1]
+    user_data = await state.get_data()
+    lang = user_data.get("lang", "uz")
+    topic = user_data.get("topic", "Mavzu")
+    doc_type = user_data.get("doc_type", "referat")
+
+    wait_msg = await callback.message.edit_text("⏳ Hujjat matni yozilmoqda va Word formatiga keltirilmoqda (20–40 soniya)...")
+
+    try:
+        ai_content = await generate_academic_work(topic=topic, doc_type=doc_type, lang=lang, pages=pages)
+        safe_name = "".join(c if c.isalnum() or c in " _-" else "_" for c in topic)[:40].strip()
+        os.makedirs("temp_files", exist_ok=True)
+        file_path = f"temp_files/{safe_name}_{callback.from_user.id}.docx"
+
+        user_data["lang"] = lang
+        build_academic_docx(data=ai_content, metadata=user_data, output_path=file_path)
+
+        doc_file = types.FSInputFile(file_path)
+        await callback.message.answer_document(
+            document=doc_file,
+            caption=f"✅ Tayyor!\n📌 Mavzu: **{topic}**\n📐 Standart: Times New Roman 14, 1.5 interval"
+        )
+        await wait_msg.delete()
+        if os.path.exists(file_path):
+            os.remove(file_path)
+    except Exception as e:
+        await wait_msg.edit_text(f"❌ Xatolik yuz berdi: {str(e)}")
+    finally:
+        await state.clear()
+
 
 
 async def main():
