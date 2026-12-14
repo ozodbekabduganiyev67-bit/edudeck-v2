@@ -78,13 +78,16 @@ def _call_gemini_json(prompt: str):
 def generate_presentation_data(
     topic: str,
     slide_count: int = 8,
-    language: str = "O'zbek",
+    language: str = None,
+    lang: str = None,
     author: str = "",
+    **kwargs,
 ) -> dict:
+    final_lang = language or lang or "O'zbek"
     prompt = f"""
 Siz professional akademik va biznes taqdimotlar tuzuvchi ekspertsiz.
 Mavzu: "{topic}"
-Til: {language}
+Til: {final_lang}
 Slaydlar soni: {slide_count} ta (1-slayd titul varaq, oxirgi slayd xulosa va savol-javob).
 
 Faqat quyidagi JSON formatida javob qaytaring (hech qanday qo'shimcha izohsiz):
@@ -107,7 +110,7 @@ Faqat quyidagi JSON formatida javob qaytaring (hech qanday qo'shimcha izohsiz):
 
 Talablar:
 - "slides" ro'yxatida jami {slide_count - 1} ta kontent slaydi bo'lsin (chunki 1-slayd titul bo'ladi).
-- Barcha matnlar sof, ravon {language} tilida yozilsin.
+- Barcha matnlar sof, ravon {final_lang} tilida yozilsin.
 - Har bir slaydda 3-5 ta mazmunli punkt bo'lsin.
 """
     data = _call_gemini_json(prompt)
@@ -119,11 +122,14 @@ Talablar:
 def generate_quiz_questions(
     topic: str,
     count: int = 10,
-    language: str = "O'zbek",
+    language: str = None,
+    lang: str = None,
+    **kwargs,
 ) -> list[dict]:
+    final_lang = language or lang or "O'zbek"
     prompt = f"""
 Mavzu: "{topic}"
-Til: {language}
+Til: {final_lang}
 Savollar soni: {count} ta test savoli.
 
 Faqat quyidagi JSON massiv formatida javob qaytaring:
@@ -139,7 +145,7 @@ Faqat quyidagi JSON massiv formatida javob qaytaring:
 Talablar:
 - Har bir savolda aniq 4 ta variant ("options") bo'lsin.
 - "correct_index" 0 dan 3 gacha butun son bo'lsin.
-- Barcha matnlar {language} tilida yozilsin.
+- Barcha matnlar {final_lang} tilida yozilsin.
 """
     data = _call_gemini_json(prompt)
     if isinstance(data, dict) and "questions" in data:
@@ -151,13 +157,16 @@ def generate_academic_work(
     topic: str,
     doc_type: str = "referat",
     page_count: int = 10,
-    language: str = "O'zbek",
+    language: str = None,
+    lang: str = None,
     ministry: str = "",
     university: str = "",
     faculty: str = "",
     author: str = "",
     teacher: str = "",
+    **kwargs,
 ) -> dict:
+    final_lang = language or lang or "O'zbek"
     doc_label = "REFERAT" if doc_type.lower() == "referat" else "MUSTAQIL ISH"
     chapters_count = 3 if page_count >= 10 else 2
     paragraphs_per_section = 4 if page_count >= 12 else 3
@@ -167,7 +176,7 @@ Siz oliy ta'lim muassasalari (OTM) talabalari uchun chuqur ilmiy-akademik {doc_l
 Mavzu: "{topic}"
 Hujjat turi: {doc_label}
 Maqsadli hajm: taxminan {page_count} bet (Times New Roman 14, 1.5 interval).
-Til: {language}
+Til: {final_lang}
 
 Faqat quyidagi JSON strukturada to'liq akademik matn qaytaring:
 {{
@@ -222,6 +231,16 @@ Qat'iy talablar:
 - Har bir paragrafda kamida {paragraphs_per_section} ta keng, akademik uslubdagi xatboshi (har biri 100-150 so'z) yozilsin, matn qisqa va yuzaki bo'lib qolmasin.
 - "outline" ro'yxati barcha bob va paragraf sarlavhalari bilan aniq mos kelsin.
 - "references" ro'yxatida mavzuga mos 6-8 ta real ilmiy manba, darslik va internet manzillari keltirilsin.
-- Barcha matnlar faqat {language} tilida, ilmiy-akademik uslubda yozilsin.
+- Barcha matnlar faqat {final_lang} tilida, ilmiy-akademik uslubda yozilsin.
 """
-    data = _call_
+    data = _call_gemini_json(prompt)
+    data["meta"] = {
+        "doc_type": doc_label,
+        "ministry": ministry,
+        "university": university,
+        "faculty": faculty,
+        "author": author,
+        "teacher": teacher,
+        "language": final_lang,
+    }
+    return data
