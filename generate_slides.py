@@ -1,191 +1,206 @@
 import os
 import json
-import asyncio
-from google import genai
+import re
 from dotenv import load_dotenv
+from google import genai
+from google.genai import types
 
 load_dotenv()
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+if not GEMINI_API_KEY:
+    raise ValueError("GEMINI_API_KEY .env faylida yoki server muhitida topilmadi!")
+
 client = genai.Client(api_key=GEMINI_API_KEY)
 
-MODELS_TO_TRY = ["gemini-3.8-flash", "gemini-2.5-flash"]
-_WORKING_MODEL = None
+
+def get_working_models() -> list[str]:
+    priority = [
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-3.8-flash",
+        "gemini-3.0-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-flash",
+    ]
+    try:
+        available = []
+        for m in client.models.list():
+            name = m.name.replace("models/", "")
+            if (
+                "flash" in name
+                and "tts" not in name
+                and "image" not in name
+                and "audio" not in name
+                and "thinking" not in name
+            ):
+                available.append(name)
+        ordered = [p for p in priority if p in available]
+        for a in available:
+            if a not in ordered:
+                ordered.append(a)
+        return ordered if ordered else priority
+    except Exception:
+        return priority
 
 
-def _clean_json(raw_text: str) -> str:
-    text = raw_text.strip()
+MODELS_TO_TRY = get_working_models()
+
+
+def _clean_json_text(raw: str) -> str:
+    text = raw.strip()
     if text.startswith("```"):
-        lines = text.splitlines()
-        if lines[0].startswith("```"):
-            lines = lines[1:]
-        if lines and lines[-1].strip() == "```":
-            lines = lines[:-1]
-        text = "\n".join(lines).strip()
-    return text
+        text = re.sub(r"^```(?:json)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    return text.strip()
 
 
-async def _call_gemini_json(prompt: str):
-    global _WORKING_MODEL
-    models = [_WORKING_MODEL] + [m for m in MODELS_TO_TRY if m != _WORKING_MODEL] if _WORKING_MODEL else MODELS_TO_TRY
+def _call_gemini_json(prompt: str) -> dict:
     last_error = None
-
-    for model_name in models:
+    for model_name in MODELS_TO_TRY:
         try:
-            response = await client.aio.models.generate_content(
+            response = client.models.generate_content(
                 model=model_name,
                 contents=prompt,
-                config={"response_mime_type": "application/json"}
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    temperature=0.7,
+                ),
             )
-            cleaned = _clean_json(response.text)
-            parsed = json.loads(cleaned)
-            _WORKING_MODEL = model_name
-            return parsed
+            cleaned = _clean_json_text(response.text)
+            return json.loads(cleaned)
         except Exception as e:
             last_error = e
             continue
-
     raise RuntimeError(f"Gemini API xatosi: {last_error}")
 
 
-async def generate_presentation_data(topic: str, num_slides: int = 8, lang: str = "uz") -> dict:
-    lang_map = {
-        "uz": "O'zbek tilida",
-        "ru": "На русском языке",
-        "en": "In English"
-    }
-    target_lang = lang_map.get(lang, "O'zbek tilida")
-
+def generate_presentation_content(
+    topic: str,
+    slide_count: int = 8,
+    language: str = "O'zbek",
+    author: str = "",
+) -> dict:
     prompt = f"""
-    Sen taqdimot (PowerPoint) tayyorlovchi professional mutaxassissan.
-    Mavzu: "{topic}"
-    Slaydlar soni: {num_slides} ta (asosiy kontent slaydlari).
-    Til: {target_lang}
+Siz professional akademik va biznes taqdimotlar tuzuvchi ekspertsiz.
+Mavzu: "{topic}"
+Til: {language}
+Slaydlar soni: {slide_count} ta (1-slayd titul varaq, oxirgi slayd xulosa va savol-javob).
 
-    Talablar:
-    1. Har bir slayd uchun aniq sarlavha ("title"), 3-4 ta qisqa va mazmunli punkt ("bullets") hamda rasm qidirish uchun ingliz tilida 2-3 so'zlik kalit so'z ("image_keyword") berilsin.
-    2. Oxirgi slayd xulosa va natijalarga bag'ishlansin.
-    3. Javobni FAQAT quyidagi JSON formatida qaytar:
+Faqat quyidagi JSON formatida javob qaytaring (hech qanday qo'shimcha izohsiz):
+{{
+  "title": "Taqdimotning asosiy sarlavhasi",
+  "subtitle": "Qisqacha tavsif yoki ostsarlavha",
+  "slides": [
     {{
-        "title": "{topic}",
-        "subtitle": "Qisqacha tavsif",
-        "slides": [
-            {{
-                "title": "Slayd sarlavhasi",
-                "bullets": [
-                    "1-punkt matni",
-                    "2-punkt matni",
-                    "3-punkt matni"
-                ],
-                "image_keyword": "english search keyword"
-            }}
-        ]
+      "title": "Slayd sarlavhasi",
+      "bullets": [
+        "1-asosiy fikr (aniq va mazmunli, 12-18 so'z)",
+        "2-asosiy fikr (aniq va mazmunli, 12-18 so'z)",
+        "3-asosiy fikr (aniq va mazmunli, 12-18 so'z)",
+        "4-asosiy fikr (aniq va mazmunli, 12-18 so'z)"
+      ],
+      "image_keyword": "slayd mavzusiga mos 2-3 so'zli inglizcha kalit so'z"
     }}
-    """
-    return await _call_gemini_json(prompt)
+  ]
+}}
+
+Talablar:
+- "slides" ro'yxatida jami {slide_count - 1} ta kontent slaydi bo'lsin (chunki 1-slayd titul bo'ladi).
+- Barcha matnlar sof, ravon {language} tilida yozilsin.
+- Har bir slaydda 3-5 ta mazmunli punkt bo'lsin.
+"""
+    data = _call_gemini_json(prompt)
+    if author:
+        data["author"] = author
+    return data
 
 
-async def _generate_quiz_batch(source_text: str, count: int, lang: str, batch_num: int) -> list:
-    lang_map = {
-        "uz": "O'zbek tilida",
-        "ru": "На русском языке",
-        "en": "In English"
-    }
-    target_lang = lang_map.get(lang, "O'zbek tilida")
+def generate_academic_work(
+    topic: str,
+    doc_type: str = "referat",
+    page_count: int = 10,
+    language: str = "O'zbek",
+    ministry: str = "",
+    university: str = "",
+    faculty: str = "",
+    author: str = "",
+    teacher: str = "",
+) -> dict:
+    doc_label = "REFERAT" if doc_type.lower() == "referat" else "MUSTAQIL ISH"
+    chapters_count = 3 if page_count >= 10 else 2
+    paragraphs_per_section = 4 if page_count >= 12 else 3
 
     prompt = f"""
-    Quyidagi matn yoki mavzu asosida {count} ta sifatli test savoli tuz (Part {batch_num}).
-    Til: {target_lang}
+Siz oliy ta'lim muassasalari (OTM) talabalari uchun chuqur ilmiy-akademik {doc_label} yozuvchi professorsiz.
+Mavzu: "{topic}"
+Hujjat turi: {doc_label}
+Maqsadli hajm: taxminan {page_count} bet (Times New Roman 14, 1.5 interval).
+Til: {language}
 
-    Matn / Mavzu:
-    \"\"\"{source_text[:12000]}\"\"\"
-
-    Talablar:
-    1. Har bir savolda 4 ta javob varianti ("options") bo'lsin.
-    2. "correct_index" to'g'ri javobning indeksi (0, 1, 2 yoki 3) bo'lsin.
-    3. Savollar takrorlanmasin, mantiqiy va tushunarli bo'lsin.
-    4. Javobni FAQAT JSON ro'yxat (array) ko'rinishida qaytar:
-    [
+Faqat quyidagi JSON strukturada to'liq akademik matn qaytaring:
+{{
+  "title": "{topic}",
+  "outline": [
+    "Kirish",
+    "I bob. ...",
+    "II bob. ...",
+    "Xulosa",
+    "Foydalanilgan adabiyotlar ro'yxati"
+  ],
+  "introduction": [
+    "Kirish 1-xatboshi (mavzuning dolzarbligi, 90-130 so'z)...",
+    "Kirish 2-xatboshi (ishning maqsadi va vazifalari, 90-130 so'z)...",
+    "Kirish 3-xatboshi (ob'ekti, predmeti va metodlari, 80-110 so'z)..."
+  ],
+  "chapters": [
+    {{
+      "chapter_title": "I BOB. MAVZUNING NAZARIY VA METODOLOGIK ASOSLARI",
+      "sections": [
         {{
-            "question": "Savol matni?",
-            "options": ["A varianti", "B varianti", "C varianti", "D varianti"],
-            "correct_index": 0
+          "section_title": "1.1. ... (mavzuga mos aniq paragraf nomi)",
+          "paragraphs": [
+            "Batafsil ilmiy tahlil, ta'riflar, olimlar qarashlari va misollar (har bir xatboshi 100-150 so'z)..."
+          ]
+        }},
+        {{
+          "section_title": "1.2. ... (ikkinchi paragraf nomi)",
+          "paragraphs": [
+            "Batafsil ilmiy tahlil (har bir xatboshi 100-150 so'z)..."
+          ]
         }}
-    ]
-    """
-    result = await _call_gemini_json(prompt)
-    if isinstance(result, dict) and "questions" in result:
-        return result["questions"]
-    return result if isinstance(result, list) else []
-
-
-async def generate_quiz_questions(source_text: str, total_questions: int = 15, lang: str = "uz") -> list:
-    batch_size = 20
-    tasks = []
-    remaining = total_questions
-    batch_num = 1
-
-    while remaining > 0:
-        current_count = min(batch_size, remaining)
-        tasks.append(_generate_quiz_batch(source_text, current_count, lang, batch_num))
-        remaining -= current_count
-        batch_num += 1
-
-    batches = await asyncio.gather(*tasks)
-    all_questions = []
-    for batch in batches:
-        all_questions.extend(batch)
-
-    return all_questions[:total_questions]
-
-
-async def generate_academic_work(topic: str, doc_type: str = "referat", lang: str = "uz", pages: str = "8-10") -> dict:
-    lang_map = {
-        "uz": "O'zbek tilida",
-        "ru": "На русском языке",
-        "en": "In English"
-    }
-    target_lang = lang_map.get(lang, "O'zbek tilida")
-    work_name = "Referat" if doc_type == "referat" else "Mustaqil ish"
-
-    if pages == "6-8":
-        chapters_count = 3
-        words_per_chapter = "350-450"
-    elif pages == "10-12":
-        chapters_count = 3
-        words_per_chapter = "600-750"
-    else:
-        chapters_count = 4
-        words_per_chapter = "750-900"
-
-    prompt = f"""
-    Sen oliy ta'lim muassasalari (universitet) talabalari uchun akademik ishlar yozuvchi professional professorsan.
-    Mavzu: "{topic}"
-    Hujjat turi: {work_name}
-    Til: {target_lang}
-    Maqsadli hajm: {pages} sahifa.
-
-    Talablar:
-    1. Matn chuqur ilmiy, tizimli, tushunarli va akademik uslubda yozilsin.
-    2. Kirish qismi (250-300 so'z): mavzuning dolzarbligi, maqsadi va vazifalari yoritilsin.
-    3. Asosiy qism: {chapters_count} ta mantiqiy bog'langan bobdan iborat bo'lsin. Har bir bob kamida {words_per_chapter} so'zdan iborat bo'lib, 3-4 ta abzasga (\\n orqali) ajratilsin.
-    4. Xulosa qismi (200-250 so'z): asosiy ilmiy xulosalar va takliflar berilsin.
-    5. Foydalanilgan adabiyotlar: 6-8 ta real ilmiy kitoblar, darsliklar va ishonchli manbalar ro'yxati keltirilsin.
-
-    Javobni FAQAT quyidagi JSON formatida qaytar:
-    {{
-        "title": "{topic}",
-        "introduction": "Kirish matni...",
-        "chapters": [
-            {{
-                "heading": "1-bob sarlavhasi",
-                "content": "1-bobning batafsil matni..."
-            }}
-        ],
-        "conclusion": "Xulosa matni...",
-        "references": [
-            "Muallif. Kitob nomi. Nashriyot, yil."
-        ]
+      ]
     }}
-    """
-    return await _call_gemini_json(prompt)
+  ],
+  "conclusion": [
+    "Xulosa 1-xatboshi (umumiy ilmiy xulosalar, 90-130 so'z)...",
+    "Xulosa 2-xatboshi (amaliy taklif va tavsiyalar, 90-130 so'z)..."
+  ],
+  "references": [
+    "1. O'zbekiston Respublikasi Prezidentining qaror va farmonlari yoki asosiy darslik (muallif, nomi, shahar, nashriyot, yil, betlar).",
+    "2. ...",
+    "3. ...",
+    "4. ...",
+    "5. ...",
+    "6. ..."
+  ]
+}}
+
+Qat'iy talablar:
+- "chapters" ichida {chapters_count} ta bob bo'lsin, har bir bobda kamida 2 tadan paragraf (1.1, 1.2, 2.1, 2.2...) bo'lsin.
+- Har bir paragrafda kamida {paragraphs_per_section} ta keng, akademik uslubdagi xatboshi (har biri 100-150 so'z) yozilsin, matn qisqa va yuzaki bo'lib qolmasin.
+- "outline" ro'yxati barcha bob va paragraf sarlavhalari bilan aniq mos kelsin.
+- "references" ro'yxatida mavzuga mos 6-8 ta real ilmiy manba, darslik va internet manzillari keltirilsin.
+- Barcha matnlar faqat {language} tilida, ilmiy-akademik uslubda yozilsin.
+"""
+    data = _call_gemini_json(prompt)
+    data["meta"] = {
+        "doc_type": doc_label,
+        "ministry": ministry,
+        "university": university,
+        "faculty": faculty,
+        "author": author,
+        "teacher": teacher,
+        "language": language,
+    }
+    return data
