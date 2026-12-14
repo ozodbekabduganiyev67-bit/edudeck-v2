@@ -80,6 +80,14 @@ async def _call_gemini_json(prompt: str):
     return await asyncio.to_thread(_call_gemini_json_sync, prompt)
 
 
+def _to_paragraph_str(val) -> str:
+    if isinstance(val, list):
+        return "\n".join(str(x).strip() for x in val if str(x).strip())
+    if isinstance(val, str):
+        return val.strip()
+    return str(val or "")
+
+
 async def generate_presentation_data(
     topic: str,
     slide_count: int = 8,
@@ -88,11 +96,11 @@ async def generate_presentation_data(
     author: str = "",
     **kwargs,
 ) -> dict:
-    final_lang = language or lang or "O'zbek"
+    final_lang = language or lang or "uz"
     prompt = f"""
 Siz professional akademik va biznes taqdimotlar tuzuvchi ekspertsiz.
 Mavzu: "{topic}"
-Til: {final_lang}
+Til kodi: {final_lang} (uz=O'zbek, ru=Rus, en=Ingliz)
 Slaydlar soni: {slide_count} ta (1-slayd titul varaq, oxirgi slayd xulosa va savol-javob).
 
 Faqat quyidagi JSON formatida javob qaytaring (hech qanday qo'shimcha izohsiz):
@@ -131,10 +139,10 @@ async def generate_quiz_questions(
     lang: str = None,
     **kwargs,
 ) -> list[dict]:
-    final_lang = language or lang or "O'zbek"
+    final_lang = language or lang or "uz"
     prompt = f"""
 Mavzu: "{topic}"
-Til: {final_lang}
+Til kodi: {final_lang} (uz=O'zbek, ru=Rus, en=Ingliz)
 Savollar soni: {count} ta test savoli.
 
 Faqat quyidagi JSON massiv formatida javob qaytaring:
@@ -164,88 +172,91 @@ async def generate_academic_work(
     page_count: int = 10,
     language: str = None,
     lang: str = None,
-    ministry: str = "",
-    university: str = "",
-    faculty: str = "",
-    author: str = "",
-    teacher: str = "",
     **kwargs,
 ) -> dict:
-    final_lang = language or lang or "O'zbek"
-    doc_label = "REFERAT" if doc_type.lower() == "referat" else "MUSTAQIL ISH"
-    chapters_count = 3 if page_count >= 10 else 2
-    paragraphs_per_section = 4 if page_count >= 12 else 3
+    final_lang = language or lang or "uz"
+    lang_names = {"uz": "O'zbek", "ru": "Rus", "en": "Ingliz"}
+    lang_label = lang_names.get(final_lang, final_lang)
+    doc_label = "REFERAT" if str(doc_type).lower() == "referat" else "MUSTAQIL ISH"
+    chapters_count = 3 if int(page_count) >= 10 else 2
+    paragraphs_per_chapter = 6 if int(page_count) >= 12 else 5
 
     prompt = f"""
 Siz oliy ta'lim muassasalari (OTM) talabalari uchun chuqur ilmiy-akademik {doc_label} yozuvchi professorsiz.
 Mavzu: "{topic}"
 Hujjat turi: {doc_label}
 Maqsadli hajm: taxminan {page_count} bet (Times New Roman 14, 1.5 interval).
-Til: {final_lang}
+Til: {lang_label}
 
 Faqat quyidagi JSON strukturada to'liq akademik matn qaytaring:
 {{
   "title": "{topic}",
-  "outline": [
-    "Kirish",
-    "I bob. ...",
-    "II bob. ...",
-    "Xulosa",
-    "Foydalanilgan adabiyotlar ro'yxati"
-  ],
   "introduction": [
-    "Kirish 1-xatboshi (mavzuning dolzarbligi, 90-130 so'z)...",
-    "Kirish 2-xatboshi (ishning maqsadi va vazifalari, 90-130 so'z)...",
-    "Kirish 3-xatboshi (ob'ekti, predmeti va metodlari, 80-110 so'z)..."
+    "Kirish 1-xatboshi (mavzuning dolzarbligi, 100-140 so'z)...",
+    "Kirish 2-xatboshi (ishning maqsadi va vazifalari, 100-140 so'z)...",
+    "Kirish 3-xatboshi (tadqiqot ob'ekti, predmeti va nazariy ahamiyati, 90-120 so'z)..."
   ],
   "chapters": [
     {{
-      "chapter_title": "I BOB. MAVZUNING NAZARIY VA METODOLOGIK ASOSLARI",
-      "sections": [
-        {{
-          "section_title": "1.1. ... (mavzuga mos aniq paragraf nomi)",
-          "paragraphs": [
-            "Batafsil ilmiy tahlil, ta'riflar, olimlar qarashlari va misollar (har bir xatboshi 100-150 so'z)..."
-          ]
-        }},
-        {{
-          "section_title": "1.2. ... (ikkinchi paragraf nomi)",
-          "paragraphs": [
-            "Batafsil ilmiy tahlil (har bir xatboshi 100-150 so'z)..."
-          ]
-        }}
+      "heading": "Mavzuning nazariy va metodologik asoslari",
+      "content": [
+        "1-xatboshi (keng ilmiy tahlil, ta'riflar, 110-150 so'z)...",
+        "2-xatboshi (tarixiy rivojlanish va olimlar qarashlari, 110-150 so'z)...",
+        "3-xatboshi (chuqur tahlil va misollar, 110-150 so'z)...",
+        "4-xatboshi (qiyosiy tahlil va dalillar, 110-150 so'z)...",
+        "5-xatboshi (bob bo'yicha oraliq xulosalar, 100-130 so'z)..."
       ]
     }}
   ],
   "conclusion": [
-    "Xulosa 1-xatboshi (umumiy ilmiy xulosalar, 90-130 so'z)...",
-    "Xulosa 2-xatboshi (amaliy taklif va tavsiyalar, 90-130 so'z)..."
+    "Xulosa 1-xatboshi (asosiy ilmiy xulosalar, 100-140 so'z)...",
+    "Xulosa 2-xatboshi (amaliy taklif va tavsiyalar, 100-140 so'z)..."
   ],
   "references": [
-    "1. O'zbekiston Respublikasi Prezidentining qaror va farmonlari yoki asosiy darslik (muallif, nomi, shahar, nashriyot, yil, betlar).",
-    "2. ...",
-    "3. ...",
-    "4. ...",
-    "5. ...",
-    "6. ..."
+    "O'zbekiston Respublikasi Prezidentining qaror va farmonlari yoki asosiy darslik (muallif, nomi, shahar, nashriyot, yil, betlar).",
+    "Ikkinchi manba (muallif, nomi, shahar, nashriyot, yil).",
+    "Uchinchi manba...",
+    "To'rtinchi manba...",
+    "Beshinchi manba...",
+    "Oltinchi manba (rasmiy ilmiy veb-sayt)."
   ]
 }}
 
 Qat'iy talablar:
-- "chapters" ichida {chapters_count} ta bob bo'lsin, har bir bobda kamida 2 tadan paragraf (1.1, 1.2, 2.1, 2.2...) bo'lsin.
-- Har bir paragrafda kamida {paragraphs_per_section} ta keng, akademik uslubdagi xatboshi (har biri 100-150 so'z) yozilsin, matn qisqa va yuzaki bo'lib qolmasin.
-- "outline" ro'yxati barcha bob va paragraf sarlavhalari bilan aniq mos kelsin.
-- "references" ro'yxatida mavzuga mos 6-8 ta real ilmiy manba, darslik va internet manzillari keltirilsin.
-- Barcha matnlar faqat {final_lang} tilida, ilmiy-akademik uslubda yozilsin.
+- "chapters" ro'yxatida aniq {chapters_count} ta bob bo'lsin.
+- Har bir bobda "heading" (bob nomi, oldiga '1-bob' deb yozmang, chunki dastur o'zi raqamlaydi) va "content" (kamida {paragraphs_per_chapter} ta keng, ilmiy xatboshi, har biri 110-150 so'z) bo'lsin.
+- "references" ro'yxatidagi manbalar oldiga "1.", "2." deb raqam qo'ymang, dastur o'zi raqamlaydi.
+- Barcha matnlar faqat {lang_label} tilida, ilmiy-akademik uslubda yozilsin.
 """
-    data = await _call_gemini_json(prompt)
-    data["meta"] = {
-        "doc_type": doc_label,
-        "ministry": ministry,
-        "university": university,
-        "faculty": faculty,
-        "author": author,
-        "teacher": teacher,
-        "language": final_lang,
+    raw_data = await _call_gemini_json(prompt)
+
+    normalized_chapters = []
+    for ch in raw_data.get("chapters", []):
+        heading = ch.get("heading") or ch.get("chapter_title") or ch.get("title") or "Asosiy qism"
+        if "content" in ch:
+            content_str = _to_paragraph_str(ch["content"])
+        elif "sections" in ch:
+            parts = []
+            for sec in ch["sections"]:
+                sec_t = sec.get("section_title", "")
+                if sec_t:
+                    parts.append(sec_t)
+                parts.append(_to_paragraph_str(sec.get("paragraphs") or sec.get("content") or ""))
+            content_str = "\n".join(p for p in parts if p)
+        else:
+            content_str = _to_paragraph_str(ch.get("paragraphs", ""))
+        normalized_chapters.append({"heading": heading, "content": content_str})
+
+    clean_refs = []
+    for ref in raw_data.get("references", []):
+        r_str = re.sub(r"^\d+[\.\)]\s*", "", str(ref).strip())
+        if r_str:
+            clean_refs.append(r_str)
+
+    return {
+        "title": raw_data.get("title", topic),
+        "introduction": _to_paragraph_str(raw_data.get("introduction", "")),
+        "chapters": normalized_chapters,
+        "conclusion": _to_paragraph_str(raw_data.get("conclusion", "")),
+        "references": clean_refs,
     }
-    return data
