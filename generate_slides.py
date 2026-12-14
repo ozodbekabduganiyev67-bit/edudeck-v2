@@ -55,7 +55,7 @@ def _clean_json_text(raw: str) -> str:
     return text.strip()
 
 
-def _call_gemini_json(prompt: str) -> dict:
+def _call_gemini_json(prompt: str):
     last_error = None
     for model_name in MODELS_TO_TRY:
         try:
@@ -75,7 +75,7 @@ def _call_gemini_json(prompt: str) -> dict:
     raise RuntimeError(f"Gemini API xatosi: {last_error}")
 
 
-def generate_presentation_content(
+def generate_presentation_data(
     topic: str,
     slide_count: int = 8,
     language: str = "O'zbek",
@@ -113,6 +113,37 @@ Talablar:
     data = _call_gemini_json(prompt)
     if author:
         data["author"] = author
+    return data
+
+
+def generate_quiz_questions(
+    topic: str,
+    count: int = 10,
+    language: str = "O'zbek",
+) -> list[dict]:
+    prompt = f"""
+Mavzu: "{topic}"
+Til: {language}
+Savollar soni: {count} ta test savoli.
+
+Faqat quyidagi JSON massiv formatida javob qaytaring:
+[
+  {{
+    "question": "Savol matni?",
+    "options": ["A variant", "B variant", "C variant", "D variant"],
+    "correct_index": 0,
+    "explanation": "Qisqacha izoh"
+  }}
+]
+
+Talablar:
+- Har bir savolda aniq 4 ta variant ("options") bo'lsin.
+- "correct_index" 0 dan 3 gacha butun son bo'lsin.
+- Barcha matnlar {language} tilida yozilsin.
+"""
+    data = _call_gemini_json(prompt)
+    if isinstance(data, dict) and "questions" in data:
+        return data["questions"]
     return data
 
 
@@ -193,14 +224,4 @@ Qat'iy talablar:
 - "references" ro'yxatida mavzuga mos 6-8 ta real ilmiy manba, darslik va internet manzillari keltirilsin.
 - Barcha matnlar faqat {language} tilida, ilmiy-akademik uslubda yozilsin.
 """
-    data = _call_gemini_json(prompt)
-    data["meta"] = {
-        "doc_type": doc_label,
-        "ministry": ministry,
-        "university": university,
-        "faculty": faculty,
-        "author": author,
-        "teacher": teacher,
-        "language": language,
-    }
-    return data
+    data = _call_
