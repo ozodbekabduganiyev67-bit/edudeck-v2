@@ -9,7 +9,7 @@ load_dotenv()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 client = genai.Client(api_key=GEMINI_API_KEY)
 
-MODELS_TO_TRY = ["gemini-2.5-flash", "gemini-2.0-flash"]
+MODELS_TO_TRY = ["gemini-3.8-flash", "gemini-2.5-flash"]
 _WORKING_MODEL = None
 
 
