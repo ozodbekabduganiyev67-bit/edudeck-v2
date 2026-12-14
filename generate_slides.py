@@ -1,6 +1,7 @@
 import os
 import json
 import re
+import asyncio
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
@@ -55,7 +56,7 @@ def _clean_json_text(raw: str) -> str:
     return text.strip()
 
 
-def _call_gemini_json(prompt: str):
+def _call_gemini_json_sync(prompt: str):
     last_error = None
     for model_name in MODELS_TO_TRY:
         try:
@@ -75,7 +76,11 @@ def _call_gemini_json(prompt: str):
     raise RuntimeError(f"Gemini API xatosi: {last_error}")
 
 
-def generate_presentation_data(
+async def _call_gemini_json(prompt: str):
+    return await asyncio.to_thread(_call_gemini_json_sync, prompt)
+
+
+async def generate_presentation_data(
     topic: str,
     slide_count: int = 8,
     language: str = None,
@@ -113,13 +118,13 @@ Talablar:
 - Barcha matnlar sof, ravon {final_lang} tilida yozilsin.
 - Har bir slaydda 3-5 ta mazmunli punkt bo'lsin.
 """
-    data = _call_gemini_json(prompt)
+    data = await _call_gemini_json(prompt)
     if author:
         data["author"] = author
     return data
 
 
-def generate_quiz_questions(
+async def generate_quiz_questions(
     topic: str,
     count: int = 10,
     language: str = None,
@@ -147,13 +152,13 @@ Talablar:
 - "correct_index" 0 dan 3 gacha butun son bo'lsin.
 - Barcha matnlar {final_lang} tilida yozilsin.
 """
-    data = _call_gemini_json(prompt)
+    data = await _call_gemini_json(prompt)
     if isinstance(data, dict) and "questions" in data:
         return data["questions"]
     return data
 
 
-def generate_academic_work(
+async def generate_academic_work(
     topic: str,
     doc_type: str = "referat",
     page_count: int = 10,
@@ -233,7 +238,7 @@ Qat'iy talablar:
 - "references" ro'yxatida mavzuga mos 6-8 ta real ilmiy manba, darslik va internet manzillari keltirilsin.
 - Barcha matnlar faqat {final_lang} tilida, ilmiy-akademik uslubda yozilsin.
 """
-    data = _call_gemini_json(prompt)
+    data = await _call_gemini_json(prompt)
     data["meta"] = {
         "doc_type": doc_label,
         "ministry": ministry,
